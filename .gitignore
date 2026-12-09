@@ -1,0 +1,15 @@
+# personal notes for the build agent (contains private details)
+CLAUDE.md
+
+# local tooling / scratch
+node_modules/
+.venv/
+*.log
+.env
+.env.*
+
+# OS / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
