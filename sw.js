@@ -1,6 +1,6 @@
 // LiftLab service worker: caches the app so it opens and logs offline.
 // Bump VERSION on every release so phones pick up the new files in one go.
-const VERSION = 'liftlab-2026-12-09a';
+const VERSION = 'liftlab-2026-12-09b';
 const SHELL = [
   './', 'index.html', 'app.js', 'coach.js', 'evidence.json', 'manifest.webmanifest',
   'icons/icon-192.png', 'icons/icon-512.png', 'icons/maskable-512.png',

@@ -39,6 +39,7 @@ In LiftLab:
 2. Paste your LM Studio API token. It's stored only on this device.
 3. Tap **Load models**, pick `openai/gpt-oss-20b`, then tap **Test connection**.
 4. The phone needs the Tailscale app switched on.
+5. The first time the app contacts your PC, Chrome asks to allow **local network access**. Tap **Allow**. If you blocked it, go to ⋮ → App info → Permissions (or the icon left of the address bar) and set Local network access to Allow.
 
 The first message after the PC has been idle can take up to a minute while LM Studio loads the model. The app shows "Waking the coach…" while that happens.
 
