@@ -426,6 +426,7 @@ today,days,pd,ymd,fD,esc,fmt,$,saveState,saveDay,setSwap,setDay,render,overlay,t
 onCycleEnd:null,onReady:null,onDataReplaced:null};
 $('#app').innerHTML='<p class="mut">Loading…</p>';
 if('serviceWorker' in navigator&&location.protocol!=='file:')window.addEventListener('load',()=>navigator.serviceWorker.register('sw.js').catch(e=>console.warn('Service worker not registered',e)));
-load();
+// Boot after every script (coach.js too) has run, so its views and hooks exist before the first render.
+if(document.readyState==="loading")document.addEventListener("DOMContentLoaded",load);else load();
 }
 
