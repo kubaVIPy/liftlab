@@ -4,6 +4,7 @@ A training log for a volume test, installable as an app, with an AI coach that r
 
 Plain HTML, CSS and JavaScript. There's no framework and no build step. Your data stays on your device, in IndexedDB.
 
+Visit the site: https://kubavipy.github.io/liftlab/
 ## Install on Android
 
 1. Open the app's URL in Chrome.
