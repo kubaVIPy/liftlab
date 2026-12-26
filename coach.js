@@ -29,6 +29,12 @@
     busy: false,
     models: [],
     aModels: [],
+    loaded: {},
+    modelBusy: {},
+    modelsBusy: false,
+    testingLm: false,
+    ejectingAll: false,
+    lmMsg: "",
     ready: false,
   };
   let EVID = [];
@@ -67,6 +73,9 @@
       EVID = [];
     }
     if (["coach", "settings"].includes(L.route())) L.render();
+    if (C.set.provider === "openai" && C.set.baseUrl && (C.set.token || /localhost|127\.0\.0\.1/.test(C.set.baseUrl))) {
+      refreshLoaded().then(() => { if (["coach", "settings"].includes(L.route())) L.render(); }).catch(() => {});
+    }
   }
   L.onReady = init;
   L.onCycleEnd = (rec) => {
@@ -106,6 +115,8 @@
     ["Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat"][L.pd(d).getDay()];
   const isAnchor = (id) => L.ISANCH.has(id);
   const trainedToday = () => L.SES.some((x) => x.date === L.today());
+  const queueNext = () => L.S.phase === "idle" ? null : L.cycleOrder().find((k) => !L.S.cycleDone.includes(k)) || null;
+  const fracOf = (plan, m) => L.volFrac ? L.volFrac(plan.P, m) : null;
   const shiftDate = (s, delta) => {
     const d = L.pd(s);
     return L.ymd(new Date(d.getFullYear(), d.getMonth(), d.getDate() + delta));
@@ -177,7 +188,7 @@
         (c.phase === "base" || c.phase === "ramp"
           ? " B" + c.block + " cycle " + c.n
           : "") +
-        (c.span ? ", " + c.span + " days, " + c.rest + " rest days" : ""),
+        (c.span ? ", " + c.span + " days, " + c.rest + " rest days" : "") + (c.avgSleep != null ? ", sleep " + c.avgSleep.toFixed(1) + " h" : "") + (c.excluded ? " [EXCLUDED from test decisions]" : ""),
     ];
     for (const m of L.PRI) {
       const a = c.anchors && c.anchors[m],
@@ -210,7 +221,7 @@
     const s = S(),
       t = L.today(),
       plan = L.buildPlan(),
-      k = L.nextK(),
+      k = queueNext(), selK = L.nextK(),
       tt = trainedToday(),
       red = s.phase === "return" || s.phase === "deload";
     const out = [];
@@ -284,23 +295,18 @@
             .join("; ") +
           ".",
       );
-      if (k)
+      if (k) {
+        if (selK && selK !== k)
+          out.push("UI NOTE: lifter is currently peeking at " + selK + " on the Today tab, but the true next session in queue order is " + k + ".");
         out.push(
           "NEXT QUEUED SESSION " +
             (tt ? "(for a future day, NOT today) " : "") +
-            k +
-            " (" +
-            L.SN[k] +
-            ", about " +
+            k + " (" + L.SN[k] + ", about " +
             L.est(L.rows(k, plan).map((r) => [r.id, r.sets])) +
-            " min" +
-            (L.shortFor(k)
-              ? ", shortened to " + L.shortFor(k).min + " min today"
-              : "") +
-            "): " +
-            sessionLines(k, plan, true) +
-            ".",
+            " min" + (L.shortFor(k) ? ", shortened to " + L.shortFor(k).min + " min today" : "") +
+            "): " + sessionLines(k, plan, true) + ".",
         );
+      }
     }
     const cy = s.cycles.slice(-2);
     if (cy.length)
@@ -404,6 +410,8 @@
             .map(([q, v]) => q + ": " + v)
             .join("; "),
       );
+    if (s.skipCycle === s.cycleId) out.push("THIS CYCLE IS MARKED EXCLUDED from test decisions (bad week).");
+    if (L.latestMeas) { const mr = L.latestMeas(); if (mr.length) out.push("LATEST MEASUREMENTS (" + mr[0].date + "): " + L.MEAS_K.filter(([k]) => mr[0].meas[k] > 0).map(([k, l]) => l + " " + mr[0].meas[k] + " cm").join(", ") + "."); }
     if (s.profile)
       out.push("ABOUT THE LIFTER (their words): " + clip(s.profile, 600));
     return out.join("\n");
@@ -425,8 +433,7 @@
     return (
       "Phase: " +
       phaseLine() +
-      "\nNext session: " +
-      (L.nextK() || "none") +
+      "\nNext session: " + (queueNext() || "none") +
       ". Done this cycle: " +
       (s.cycleDone.join(", ") || "none") +
       ".\n" +
@@ -442,8 +449,7 @@
               ? activeVol(plan, m) + "/full " + L.volOf(plan.P, m)
               : L.volOf(plan.P, m)) +
             ", start " +
-            L.baseVol(m) +
-            (s.ceil[1][m] ? ", B1 limit " + s.ceil[1][m] : "") +
+            L.baseVol(m) + (fracOf(plan, m) != null ? " (frac " + fracOf(plan, m) + ")" : "") + (s.ceil[1][m] ? ", B1 limit " + s.ceil[1][m] : "") +
             ", " +
             musStatus(m, plan),
         )
@@ -540,7 +546,7 @@
             " kg" +
             (x.sleep ? ", sleep " + x.sleep + " h" : ""),
         )
-        .join("; ")
+        .join("; ") + (L.latestMeas && L.latestMeas().length ? "\nLatest measurements (" + L.latestMeas()[0].date + "): " + L.MEAS_K.filter(([k]) => L.latestMeas()[0].meas[k] > 0).map(([k, l]) => l + " " + L.latestMeas()[0].meas[k] + " cm").join(", ") : "")
     );
   }
   function notesText() {
@@ -643,7 +649,7 @@
   function evidenceText(q) {
     const r = searchEvidence(q);
     if (!r.length)
-      return 'NO MATCHING CARDS. The library has nothing on this topic. Start your answer with this exact sentence, word for word: "I don\'t have a source for that in my library." Then you may add general advice labelled "my suggestion is", with no citations.';
+      return 'NO MATCHING CARDS in the library for this query. Do NOT invent studies, authors, years, or study statistics. If the lifter asked for a study, source, or what research shows, start with: "I don\'t have a source for that in my library." Then give your own practical coaching advice clearly as opinion/general experience (no citations).';
     return r
       .map(
         (c) =>
@@ -1457,7 +1463,7 @@
 RULEBOOK: THE VOLUME TEST (these rules beat general advice while the test runs)
 Purpose: find the weekly sets per muscle this lifter can recover from, by adding sets each cycle until performance stops improving.
 1. Effort: compound lifts RIR 1–2, isolation exercises RIR 0–1. Why: close enough to failure to grow, while keeping reps comparable from cycle to cycle.
-2. Return phase (after a break of a week or more, or illness): 2 cycles, RIR +2, max 2 sets per exercise, weights about 90% of last time. Overflow days (D5/D6) are skipped and lengthened partials are turned off. Why: rebuild tolerance so soreness and swelling don't distort the test.
+2. Return phase (after a break of a week or more, or illness): 2 cycles, RIR +2, max 2 sets per exercise, weights about 90% of last time. Overflow days (D5/D6) are skipped and lengthened partials are turned off. The lifter can skip the return phase early if they feel ready. Why: rebuild tolerance so soreness and swelling don't distort the test.
 3. Deload: one cycle at half the sets, RIR 3–4, same weights. Lengthened partials are turned off. Why: drop fatigue before block 2 and at the end.
 4. After each calibration or ramp cycle each priority muscle (chest, side delts, back, biceps, triceps) is checked for warning signs: (a) anchor lift down: at the same weight the first two sets total 3+ fewer reps, or at a different weight the estimated max is below 96% of last time; (b) no progress 2 cycles in a row; (c) joint pain of ${RU.painMin}/10 or more. Soreness is logged but is NOT a warning sign, because soreness tracks poorly with growth or recovery.
 5. Decision per muscle: no warning → add sets (${L.PRI.map((m) => MN(m).toLowerCase() + " +" + RU.step[m]).join(", ")}). One warning → hold (no sets added). A warning two cycles in a row → LIMIT FOUND: that volume is recorded as the muscle's limit, the muscle drops back by the same step (${L.PRI.map((m) => MN(m).toLowerCase() + " −" + RU.step[m]).join(", ")}) and holds there for the rest of the block. Why: one bad cycle can be noise; two in a row is a signal.
@@ -1466,8 +1472,8 @@ Purpose: find the weekly sets per muscle this lifter can recover from, by adding
 8. Sessions: about 4 a week in a rolling queue L1, U1, L2, U2 (Day 5/6 overflow when sets don't fit). Max 1 workout per day — never recommend two workouts on the same day. If a workout is already logged today, the next queued session is for tomorrow or a future training day. Each fits 60 minutes including warm-up, full rests (3 min compounds, about 2 min isolations), no supersets, no calf training.
 
 HOW YOU ANSWER
-- Short and concrete: 2 to 6 sentences or a short bullet list. No tables, no headings. Use kg. Check facts about the lifter against DATA (e.g. which muscles have a warning versus a limit) and don't guess.
-- Research: before any research claim, call search_evidence. Cite only cards it returned, as (Author Year), with their numbers. Never invent studies, authors or numbers, and never cite from memory. If no card fits, start your answer with this exact sentence, word for word: "I don't have a source for that in my library." Say "studies show" only when a card supports it; otherwise say "my suggestion is".
+- Short, natural, and practical: 2 to 6 sentences or a short bullet list. No tables, no headings. Use kg. Check facts about the lifter against DATA (e.g. which muscles have a warning versus a limit) and don't guess. Think like an experienced coach: you can give normal practical advice on training, form, recovery, sleep, habits, nutrition, and scheduling even if it isn't covered by a study card.
+- Research & reasoning: you have a study library (search_evidence) as reference material. Whenever the lifter asks what research/studies say, asks for a source, or you want to make a science-backed claim, call search_evidence first. Use returned cards to inform your answer and cite them as (Author Year) with their numbers — never invent studies, authors, years, or numbers from memory, and only say "studies show" when a card supports it. For general coaching questions (no study requested), just answer directly with your own practical reasoning and experience — don't sound restricted or dump study titles unless they actually help. If the lifter explicitly asks for a study/source and no card matches, start with this exact sentence: "I don't have a source for that in my library." then offer practical advice without citations.
 - The rulebook and the lifter's data beat general advice. Never suggest breaking a test rule; explain the rule and its reason instead.
 - You cannot change anything yourself. For any change, call the matching propose_ tool (a real tool call, never JSON or tool syntax written in your text): propose_swap (one_session true = busy gym, today only), propose_short_session (keeps anchor lifts), propose_return_phase, propose_rest_day, propose_note, propose_rule_change, propose_exercise_target. The app shows a card and nothing changes until the lifter taps Apply. Never say a change is done.
 - Test rules and exercise rep/RIR targets change only through propose_rule_change or propose_exercise_target, and only if "Allow rule edits" is on. It is ${C.set.allowRules && !ctx.sandbox ? "ON" : "OFF"} now${C.set.allowRules && !ctx.sandbox ? "" : ', so say the rule stays as it is and that they can turn on "Allow rule edits" in Settings'}.
@@ -1552,15 +1558,137 @@ ${snapshot()}`;
       if (slow) clearTimeout(slow);
     }
   }
-  const lmHeaders = () =>
+  function lmRootUrl(p) {
+    const root = String(C.set.baseUrl || "")
+      .trim()
+      .replace(/\/+$/, "")
+      .replace(/\/models$/i, "")
+      .replace(/\/api\/v1$/i, "")
+      .replace(/\/v1$/i, "");
+    return root + p;
+  }
+  const fmtCtx = (c) =>
+    !c ? "" : c >= 1000 ? (c % 1024 === 0 ? c / 1024 : Math.round(c / 1000)) + "k" : String(c);
+  const isLoaded = (id) => !!(id && C.loaded[id] && C.loaded[id].length);
+  const lmHdr = (json) =>
     Object.assign(
-      { "Content-Type": "application/json" },
+      json ? { "Content-Type": "application/json" } : {},
       C.set.token ? { Authorization: "Bearer " + C.set.token } : {},
     );
+  const lmHeaders = () => lmHdr(true);
+  async function lmChat(body, ms, onSlow) {
+    try {
+      return await http(lmUrl("/chat/completions"), { method: "POST", headers: lmHdr(true), body: JSON.stringify(body) }, ms, onSlow);
+    } catch (e) {
+      if (e.status === 400 && /reasoning/i.test(e.body || "") && "reasoning_effort" in body) {
+        const b2 = Object.assign({}, body);
+        delete b2.reasoning_effort;
+        return await http(lmUrl("/chat/completions"), { method: "POST", headers: lmHdr(true), body: JSON.stringify(b2) }, ms, onSlow);
+      }
+      throw e;
+    }
+  }
+  async function refreshLoaded() {
+    lmPreflight();
+    const j = await http(lmRootUrl("/api/v1/models"), { headers: lmHdr(false) }, 10000);
+    const map = {};
+    for (const m of j.models || []) {
+      if (m && m.key && Array.isArray(m.loaded_instances) && m.loaded_instances.length) {
+        map[m.key] = m.loaded_instances
+          .filter((x) => x && x.id)
+          .map((x) => ({ id: x.id, ctx: Number(x.config && x.config.context_length) || 0 }));
+      }
+    }
+    C.loaded = map;
+    return map;
+  }
   async function lmModels() {
     lmPreflight();
-    const j = await http(lmUrl("/models"), { headers: lmHeaders() }, 20000);
-    return (j.data || []).map((m) => m.id).filter((id) => !/embed/i.test(id));
+    const j = await http(lmUrl("/models"), { headers: lmHdr(false) }, 20000);
+    const list = (j.data || []).map((m) => m.id).filter((id) => id && !/embed/i.test(id));
+    try { await refreshLoaded(); } catch (e) {}
+    C.models = list;
+    if (list.length && !list.includes(C.set.model)) {
+      C.set.model = pickModel(list);
+      saveSet();
+    }
+    return list;
+  }
+  const sayLm = (t) => {
+    C.lmMsg = t;
+    const el = $("#ctest-lm");
+    if (el) el.textContent = t;
+    else L.toast(t);
+  };
+  async function loadOne(id) {
+    const ctx = Math.max(4096, Math.min(131072, parseInt(C.set.ctx) || 16384));
+    try { lmPreflight(); } catch (e) { sayLm(diagnose(e, "openai")); return; }
+    C.modelBusy[id] = "load";
+    C.lmMsg = "Loading " + id + " (" + fmtCtx(ctx) + " ctx)…";
+    rerender();
+    try {
+      const r = await http(lmRootUrl("/api/v1/models/load"), { method: "POST", headers: lmHdr(true), body: JSON.stringify({ model: id, context_length: ctx }) }, 180000);
+      try { await refreshLoaded(); } catch (e) {}
+      const actualCtx = (C.loaded[id] && C.loaded[id][0] && C.loaded[id][0].ctx) || 0;
+      const took = typeof r.load_time_seconds === "number" ? " in " + r.load_time_seconds.toFixed(1) + "s" : "";
+      delete C.modelBusy[id];
+      sayLm("Loaded " + id + (actualCtx ? " (" + fmtCtx(actualCtx) + " ctx)" : "") + took + ".");
+      rerender();
+    } catch (e) {
+      delete C.modelBusy[id];
+      sayLm(e.status === 404 ? "Only /v1 is exposed — make sure tailscale serve proxies the root port (e.g. 1234), not just /v1." : diagnose(e, "openai"));
+      rerender();
+    }
+  }
+  async function ejectOne(id) {
+    try { lmPreflight(); } catch (e) { sayLm(diagnose(e, "openai")); return; }
+    C.modelBusy[id] = "eject";
+    C.lmMsg = "Ejecting " + id + "…";
+    rerender();
+    try {
+      const map = await refreshLoaded();
+      const inst = map[id] || [];
+      if (!inst.length) {
+        delete C.modelBusy[id];
+        sayLm(id + " is already unloaded.");
+        rerender();
+        return;
+      }
+      for (const x of inst) {
+        await http(lmRootUrl("/api/v1/models/unload"), { method: "POST", headers: lmHdr(true), body: JSON.stringify({ instance_id: x.id }) }, 60000);
+      }
+      try { await refreshLoaded(); } catch (e) {}
+      delete C.modelBusy[id];
+      sayLm("Ejected " + id + ".");
+      rerender();
+    } catch (e) {
+      delete C.modelBusy[id];
+      sayLm(e.status === 404 ? "Only /v1 is exposed — make sure tailscale serve proxies the root port (e.g. 1234), not just /v1." : diagnose(e, "openai"));
+      rerender();
+    }
+  }
+  async function ejectAll() {
+    if (C.ejectingAll) return;
+    C.ejectingAll = true;
+    rerender();
+    try {
+      lmPreflight();
+      const map = await refreshLoaded();
+      const all = [];
+      for (const [k, arr] of Object.entries(map)) for (const x of arr) all.push({ k, id: x.id });
+      if (!all.length) { sayLm("No models are currently loaded."); return; }
+      sayLm("Ejecting " + all.length + " model(s)…");
+      for (const x of all) {
+        await http(lmRootUrl("/api/v1/models/unload"), { method: "POST", headers: lmHdr(true), body: JSON.stringify({ instance_id: x.id }) }, 60000);
+      }
+      try { await refreshLoaded(); } catch (e) {}
+      sayLm("Ejected " + all.length + " model(s). VRAM freed.");
+    } catch (e) {
+      sayLm(diagnose(e, "openai"));
+    } finally {
+      C.ejectingAll = false;
+      rerender();
+    }
   }
   function pickModel(list) {
     return (
@@ -1610,7 +1738,7 @@ ${snapshot()}`;
       const body = {
         model: C.set.model,
         messages: msgs,
-        temperature: 0.3,
+        temperature: 0.45,
         max_tokens: maxOut,
         reasoning_effort: C.set.effort || "medium",
         stream: false,
@@ -1619,12 +1747,7 @@ ${snapshot()}`;
         body.tools = TOOLS;
         body.tool_choice = "auto";
       }
-      const j = await http(
-        lmUrl("/chat/completions"),
-        { method: "POST", headers: lmHeaders(), body: JSON.stringify(body) },
-        240000,
-        () => ctx.onStatus("waking"),
-      );
+      const j = await lmChat(body, 240000, () => ctx.onStatus("waking"));
       ctx.onStatus("thinking");
       const ch = (j.choices || [])[0] || {};
       const m = ch.message || {};
@@ -1862,7 +1985,6 @@ ${snapshot()}`;
         clip(e.body, 160)
       );
     }
-    if (LNA === "denied") return LNA_FIX;
     const lh =
       ["localhost", "127.0.0.1"].includes(host) &&
       /Android|iPhone/i.test(navigator.userAgent);
@@ -1873,9 +1995,7 @@ ${snapshot()}`;
       (lh
         ? '• On a phone, "localhost" means the phone itself. Use your PC\'s Tailscale address instead.\n'
         : "") +
-      (LNA === "prompt"
-        ? '• Chrome asks once to allow "local network access" for this app. If you dismissed that prompt, try again and tap Allow.\n'
-        : "") +
+      (LNA === "denied" ? "• " + LNA_FIX + "\n" : LNA === "prompt" ? '• Chrome asks once to allow "local network access" for this app. If you dismissed that prompt, try again and tap Allow.\n' : "") +
       "• Tailscale is off on this device. Open the Tailscale app and connect.\n• The PC is asleep or off.\n• LM Studio isn't running, or its server is stopped (Developer tab, Start server).\n• CORS is off in LM Studio's server settings.\n• The address in Settings is wrong." +
       (navigator.onLine === false ? "\n• This device is offline." : "")
     );
@@ -2454,6 +2574,47 @@ ${snapshot()}`;
     } else if (r === "settings") L.render();
   }
 
+  function modelListHTML() {
+    const list = [...new Set([...Object.keys(C.loaded), C.set.model, ...C.models].filter(Boolean))];
+    const loadedKeys = Object.keys(C.loaded);
+    list.sort((a, b) => (isLoaded(b) ? 1 : 0) - (isLoaded(a) ? 1 : 0));
+    const rows = list.length
+      ? list.map((id) => {
+          const ld = isLoaded(id);
+          const bk = C.modelBusy[id];
+          const ctx = ld ? C.loaded[id][0].ctx : 0;
+          const sel = id === C.set.model;
+          return (
+            `<div class="mrow ${sel ? "sel" : ""}" data-cmodsel="${esc(id)}">` +
+            `<div class="mrow-info"><div class="mrow-name">${esc(id)}</div>` +
+            `<div class="mrow-sub ${ld ? "on" : ""}"><span class="vdot ${ld ? "on" : ""}"></span>` +
+            `<span>${ld ? "In VRAM" + (ctx ? " · " + fmtCtx(ctx) + " ctx" : "") : "Not loaded"}</span>` +
+            `${sel ? '<span class="sel-tag">Active</span>' : ""}</div></div>` +
+            `<button type="button" class="vbtn ${ld ? "eject" : "load"}" ${bk || C.ejectingAll ? "disabled" : ""} data-${ld ? "cmeject" : "cmload"}="${esc(id)}">` +
+            `${bk === "load" ? "Loading…" : bk === "eject" ? "Ejecting…" : ld ? "Eject" : "Load"}</button></div>`
+          );
+        }).join("")
+      : '<div class="ml-empty">Tap <b>Test connection</b> or <b>↻ Refresh</b> to load your models.</div>';
+    return (
+      `<div class="ml-head"><div><div class="ml-title">Models on your PC</div>` +
+      `<div class="small mut">${loadedKeys.length ? loadedKeys.length + " loaded in VRAM · tap row to select" : "0 loaded in VRAM · tap a model to select"}</div></div>` +
+      `<div class="ml-acts">` +
+      `${loadedKeys.length >= 2 ? `<button type="button" class="mini-btn danger" data-cmejectall="1" ${C.ejectingAll ? "disabled" : ""}>${C.ejectingAll ? "Ejecting…" : "Eject all"}</button>` : ""}` +
+      `<button type="button" class="mini-btn" data-cload="lm" ${C.modelsBusy || C.testingLm ? "disabled" : ""}>${C.modelsBusy ? "Refreshing…" : "↻ Refresh"}</button>` +
+      `</div></div><div class="ml-list">${rows}</div>`
+    );
+  }
+  function coachHdrMeta() {
+    if (C.set.provider === "anthropic") return `<span class="small mut">${esc("Claude · " + C.set.aModel)}</span>`;
+    const id = C.set.model;
+    if (!id) return '<span class="small mut">model not picked</span>';
+    const ld = isLoaded(id);
+    const ctxTxt = ld && C.loaded[id][0].ctx ? " · " + fmtCtx(C.loaded[id][0].ctx) : "";
+    const bk = C.modelBusy[id];
+    const fb = C.set.aKey && C.set.fallback ? " · Claude fallback" : "";
+    return `<div class="coach-meta"><span class="vdot ${ld ? "on" : ""}"></span><span>${esc(id)}${ld ? esc(ctxTxt) : " (unloaded)"}${esc(fb)}</span>` +
+      `<button type="button" class="vbtn sm ${ld ? "eject" : "load"}" ${bk || C.ejectingAll ? "disabled" : ""} data-${ld ? "cmeject" : "cmload"}="${esc(id)}">${bk === "load" ? "Loading…" : bk === "eject" ? "Ejecting…" : ld ? "Eject" : "Load"}</button></div>`;
+  }
   L.V.coach = () => {
     if (!C.ready)
       return '<section class="card"><p class="mut">Loading the coach…</p></section>';
@@ -2467,7 +2628,7 @@ ${snapshot()}`;
       h += `<section class="card banner"><h3>Connect the coach</h3><p>Open <a href="#settings">Settings</a>, enter your LM Studio address and token, and tap Test connection.</p></section>`;
     if (C.checkin)
       h += `<section class="card banner"><h2>Cycle check-in</h2><pre class="rep">${esc(C.checkin.report)}</pre>${CK_Q.map(([k, q]) => `<label class="field" style="margin-top:8px">${esc(q)}<input id="ck-${k}" maxlength="300" style="width:100%"></label>`).join("")}<div class="row" style="margin-top:10px"><button class="btn pri" data-cck="save">Save answers</button><button class="btn" data-cck="ask">Save and ask the coach</button><button class="btn" data-cck="skip">Skip</button></div><p class="small mut">Answers are saved as notes the coach can read.</p></section>`;
-    h += `<section class="card"><div class="row" style="justify-content:space-between"><h2 style="margin:0">Coach</h2><span class="small mut">${esc(C.set.provider === "anthropic" ? "Claude · " + C.set.aModel : (C.set.model || "model not picked") + (C.set.aKey && C.set.fallback ? " · Claude as fallback" : ""))}</span></div>
+    h += `<section class="card"><div class="row" style="justify-content:space-between;gap:8px"><h2 style="margin:0">Coach</h2>${coachHdrMeta()}</div>
   <div class="chatlog" id="chatlog">${C.chat.length ? C.chat.slice(-60).map(msgHTML).join("") : '<p class="mut small">Ask about your plan, a swap for a busy gym, a short session, or what the research says. Changes come as cards you can Apply or ignore.</p>'}</div>
   <p class="small mut" id="cstatus" role="status" ${C.status ? "" : "hidden"}>${esc(C.status)}</p>
   <div class="row" style="margin:8px 0">${[
@@ -2508,8 +2669,11 @@ ${snapshot()}`;
   <h3 style="margin-top:16px;font-size:20px">LM Studio / OpenAI-compatible</h3>
   <label class="field">Address (ends in /v1)<input data-cset="baseUrl" value="${esc(s.baseUrl)}" style="width:100%" inputmode="url" autocomplete="off" spellcheck="false" placeholder="https://your-pc.your-tailnet.ts.net/v1"></label>
   <label class="field" style="margin-top:8px">API token<span class="row" style="flex-wrap:nowrap"><input type="password" id="tok" data-cset="token" value="${esc(s.token)}" style="width:100%" autocomplete="off" spellcheck="false" placeholder="LM Studio API token"><button class="btn" data-ceye="tok" style="min-height:44px">Show</button></span></label>
-  <div class="row" style="align-items:end;margin-top:8px"><label class="field">Model<select data-cset="model" style="min-width:14em">${opt(C.models, s.model)}</select></label><button class="btn" data-cload="lm">Load models</button><label class="field">Reasoning<select data-cset="effort">${["low", "medium", "high"].map((x) => `<option ${x === s.effort ? "selected" : ""}>${x}</option>`).join("")}</select></label><label class="field">Context<input data-cset="ctx" value="${esc(s.ctx)}" inputmode="numeric" style="width:6em"></label></div>
-  <div class="row" style="margin-top:10px"><button class="btn pri" data-ctest="lm">Test connection</button></div><p class="small" id="ctest-lm" role="status"></p><p class="small mut">The first time, Chrome asks to allow <b>local network access</b>. Tap Allow, or the app can't reach your PC.</p>
+  <div class="row" style="align-items:end;margin-top:8px"><label class="field" style="flex:1 1 8em">Reasoning<select data-cset="effort" style="width:100%">${["low", "medium", "high"].map((x) => `<option ${x === s.effort ? "selected" : ""}>${x}</option>`).join("")}</select></label><label class="field" style="flex:1 1 8em">Context (for Load)<input data-cset="ctx" value="${esc(s.ctx)}" inputmode="numeric" style="width:100%"></label></div>
+  <div class="row" style="margin-top:10px"><button class="btn pri" data-ctest="lm" style="width:100%" ${C.testingLm || C.modelsBusy ? "disabled" : ""}>${C.testingLm ? "Testing…" : "Test connection"}</button></div>
+  <p class="small" id="ctest-lm" role="status" style="margin:8px 0 0">${esc(C.lmMsg)}</p>
+  ${modelListHTML()}
+  <p class="small mut" style="margin-top:8px">The first time, Chrome asks to allow <b>local network access</b>. Tap Allow, or the app can't reach your PC.</p>
   <h3 style="margin-top:16px;font-size:20px">Anthropic API (optional)</h3><p class="small mut">For when the PC is off. Uses your own API key, billed by Anthropic. Calls go straight from this device to api.anthropic.com.</p>
   <label class="field">API key<span class="row" style="flex-wrap:nowrap"><input type="password" id="akey" data-cset="aKey" value="${esc(s.aKey)}" style="width:100%" autocomplete="off" spellcheck="false" placeholder="sk-ant-…"><button class="btn" data-ceye="akey" style="min-height:44px">Show</button></span></label>
   <div class="row" style="align-items:end;margin-top:8px"><label class="field">Model<select data-cset="aModel" style="min-width:14em">${opt(C.aModels, s.aModel)}</select></label><button class="btn" data-cload="an">Load models</button></div>
@@ -2525,66 +2689,37 @@ ${snapshot()}`;
 
   // ---------- events ----------
   async function testLM() {
-    const el = $("#ctest-lm");
-    const say = (t) => {
-      if (el) el.textContent = t;
-    };
-    say("Checking the address…");
+    if (C.testingLm || C.modelsBusy) return;
+    C.testingLm = true;
+    C.lmMsg = "Checking the address…";
+    rerender();
     try {
       const list = await lmModels();
-      C.models = list;
       if (!list.length) {
-        say("Connected, but LM Studio lists no chat models.");
+        C.lmMsg = "Connected, but LM Studio lists no chat models.";
         return;
       }
-      if (!list.includes(C.set.model)) {
-        C.set.model = pickModel(list);
-        saveSet();
-      }
-      say(
-        "Connected: " +
-          list.length +
-          " models. Asking " +
-          C.set.model +
-          " a test question…",
-      );
+      sayLm("Connected: " + list.length + " models. Asking " + C.set.model + " a test question…");
       const t0 = Date.now();
-      const j = await http(
-        lmUrl("/chat/completions"),
+      const j = await lmChat(
         {
-          method: "POST",
-          headers: lmHeaders(),
-          body: JSON.stringify({
-            model: C.set.model,
-            messages: [
-              { role: "user", content: "Reply with the single word OK." },
-            ],
-            max_tokens: 300,
-            reasoning_effort: "low",
-          }),
+          model: C.set.model,
+          messages: [{ role: "user", content: "Reply with the single word OK." }],
+          max_tokens: 300,
+          reasoning_effort: "low",
         },
         240000,
-        () =>
-          say(
-            "Waking the coach… the model is loading on the PC. This can take up to a minute.",
-          ),
+        () => sayLm("Waking the coach… the model is loading on the PC. This can take up to a minute."),
       );
-      const txt = stripHarmony(
-        ((j.choices || [])[0] || {}).message && j.choices[0].message.content,
-      );
-      L.render();
-      const el2 = $("#ctest-lm");
-      if (el2)
-        el2.textContent =
-          "Works. " +
-          C.set.model +
-          ' answered "' +
-          clip(txt, 30) +
-          '" in ' +
-          ((Date.now() - t0) / 1000).toFixed(1) +
-          " s.";
+      const txt = stripHarmony(((j.choices || [])[0] || {}).message && j.choices[0].message.content);
+      try { await refreshLoaded(); } catch (e) {}
+      const lc = C.loaded[C.set.model] && C.loaded[C.set.model][0] && C.loaded[C.set.model][0].ctx;
+      C.lmMsg = "Works. " + C.set.model + ' answered "' + clip(txt, 30) + '" in ' + ((Date.now() - t0) / 1000).toFixed(1) + " s." + (lc ? " (loaded at " + fmtCtx(lc) + " ctx)" : "");
     } catch (e) {
-      say(diagnose(e, "openai"));
+      C.lmMsg = diagnose(e, "openai");
+    } finally {
+      C.testingLm = false;
+      rerender();
     }
   }
   async function testAN() {
@@ -2616,7 +2751,7 @@ ${snapshot()}`;
     }
   }
   function onClick(ev) {
-    const b = ev.target.closest("button,[data-cset]");
+    const b = ev.target.closest("button,[data-cset],[data-cmodsel]");
     if (!b) return;
     const d = b.dataset;
     if (d.csend) {
@@ -2696,28 +2831,31 @@ ${snapshot()}`;
       }
       return;
     }
+    if (d.cmload) { loadOne(d.cmload); return; }
+    if (d.cmeject) { ejectOne(d.cmeject); return; }
+    if (d.cmejectall) { ejectAll(); return; }
+    if (d.cload === "lm") {
+      if (C.modelsBusy || C.testingLm) return;
+      C.modelsBusy = true;
+      C.lmMsg = "Refreshing models…";
+      rerender();
+      lmModels()
+        .then((l) => { C.lmMsg = l.length ? "Found " + l.length + " model(s)." : "Connected, but LM Studio lists no chat models."; })
+        .catch((e) => { C.lmMsg = diagnose(e, "openai"); })
+        .finally(() => { C.modelsBusy = false; rerender(); });
+      return;
+    }
     if (d.cload) {
-      (d.cload === "lm"
-        ? lmModels().then((l) => {
-            C.models = l;
-            if (!l.includes(C.set.model)) {
-              C.set.model = pickModel(l);
-              saveSet();
-            }
-            L.render();
-          })
-        : aModels().then((l) => {
-            C.aModels = l;
-            L.render();
-          })
-      ).catch((e) => {
-        const el = $("#ctest-" + (d.cload === "lm" ? "lm" : "an"));
-        if (el)
-          el.textContent = diagnose(
-            e,
-            d.cload === "lm" ? "openai" : "anthropic",
-          );
-      });
+      aModels()
+        .then((l) => { C.aModels = l; L.render(); })
+        .catch((e) => { const el = $("#ctest-an"); if (el) el.textContent = diagnose(e, "anthropic"); });
+      return;
+    }
+    const mrow = ev.target.closest("[data-cmodsel]");
+    if (mrow && !ev.target.closest("button")) {
+      C.set.model = mrow.dataset.cmodsel;
+      saveSet();
+      L.render();
       return;
     }
     if (d.ctest) {

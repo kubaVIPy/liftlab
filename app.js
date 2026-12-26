@@ -869,6 +869,7 @@
     const [a, b, c] = String(s).split("-").map(Number);
     return new Date(a, b - 1, c);
   };
+  const addD = (d, n) => new Date(d.getFullYear(), d.getMonth(), d.getDate() + n);
   const days = (a, b) => Math.round((pd(b) - pd(a)) / 864e5);
   const n0 = (v) => {
     const x = parseFloat(String(v).replace(",", "."));
@@ -1337,7 +1338,7 @@
     const from = ds[0] || today();
     let rd = 0;
     for (let i = 0; i <= days(from, today()); i++) {
-      const dd = new Date(pd(from).getTime() + i * 864e5);
+      const dd = addD(pd(from), i);
       const k =
         dd.getFullYear() +
         "-" +
@@ -1406,7 +1407,13 @@
           S.clean = S.clean || {};
           S.clean[m] = vol[m];
         }
-        rec.dec[m] = { perf, sig, act };
+        let note = '';
+        if (S.prevAnch[m] && anchors[m] && S.prevAnch[m].w !== anchors[m].w && Math.abs(anchors[m].w - S.prevAnch[m].w) / S.prevAnch[m].w > 0.08 && perf === 'down') note = 'big weight jump (>8%) — check if reps just needed time to settle';
+        if (sig.length === 1 && sig[0] === 'performance down') {
+          const othUp = cs.some((sx) => sx.ex.some((ex) => { if (!EX[ex.id] || EX[ex.id].m !== m || ex.id === ANCH[m]) return false; const nm0 = ex.n || EX[ex.id].n; const curS = ex.sets.filter((z) => z.w > 0 && z.r > 0); if (!curS.length) return false; const pSes = [...SES].filter((ps) => ps.cyc !== S.cycleId && ps.ts < sx.ts).sort((x, y) => y.ts - x.ts).find((ps) => ps.ex.some((pe) => pe.id === ex.id && (pe.n || EX[pe.id].n) === nm0)); if (!pSes) return false; const prevS = pSes.ex.find((pe) => pe.id === ex.id && (pe.n || EX[pe.id].n) === nm0).sets.filter((z) => z.w > 0 && z.r > 0); if (!prevS.length) return false; return cmp({ w: prevS[0].w, reps: prevS.map((z) => z.r) }, { w: curS[0].w, reps: curS.map((z) => z.r) }) === 'up'; }));
+          if (othUp) note = (note ? note + '; ' : '') + 'secondary lift went up — check if anchor had an off day';
+        }
+        rec.dec[m] = note ? { perf, sig, act, note } : { perf, sig, act };
       }
       S.prevAnch = Object.assign({}, S.prevAnch, anchors);
       S.cycleNo++;
@@ -1527,7 +1534,7 @@
     const d = DR.s[k] || (DR.s[k] = { sore: {}, ex: {}, pain: {}, note: "" });
     const mus = [...new Set(R.map((r) => r.e.m))];
     h += `<div class="row" style="margin-bottom:12px">${order.map((x) => `<button class="chip ${x === k ? "on" : ""} ${S.cycleDone.includes(x) ? "done" : ""}" data-sel="${x}" ${S.cycleDone.includes(x) ? "disabled" : ""}>${x}</button>`).join("")}</div>`;
-    h += `<section class="card"><h2>${SN[k]}</h2><p class="mut">${R.length} exercises · ${R.reduce((a, r) => a + r.sets, 0)} working sets · about ${est(R.map((r) => [r.id, r.sets]))} min${S.phase === "return" ? " · return phase: fewer sets, RIR +2" : S.phase === "deload" ? " · deload: half sets, RIR 3–4" : ""}</p>${shortFor(k) ? `<p class="small"><b>Short session today (${shortFor(k).min} min).</b> Some sets were dropped; anchor lifts are kept. <button class="btn" style="min-height:36px;padding:2px 10px" data-act="cancelShort">Back to full session</button></p>` : ""}
+    h += `<section class="card"><h2>${SN[k]}</h2><p class="mut">${R.length} exercises · ${R.reduce((a, r) => a + r.sets, 0)} working sets · about ${est(R.map((r) => [r.id, r.sets]))} min${S.phase === "return" ? " · return phase: fewer sets, RIR +2" : S.phase === "deload" ? " · deload: half sets, RIR 3–4" : ""}</p>${S.phase === "return" ? `<p class="small"><b>Return phase (${S.returnLeft} cycle${S.returnLeft === 1 ? "" : "s"} left).</b> Ready to push? <button class="btn" style="min-height:36px;padding:2px 10px" data-act="skipReturn">Skip to calibration</button></p>` : ""}${shortFor(k) ? `<p class="small"><b>Short session today (${shortFor(k).min} min).</b> Some sets were dropped; anchor lifts are kept. <button class="btn" style="min-height:36px;padding:2px 10px" data-act="cancelShort">Back to full session</button></p>` : ""}
 <h3 style="margin-top:12px">Soreness check</h3><p class="mut small">How sore is each muscle right now? 0 fresh, 1 a little, 2 still sore. For the record only: it doesn't change your plan.</p><div class="sore">${mus.map((m) => `<span>${MUS[m].n}</span><div class="seg">${[0, 1, 2].map((v) => `<button data-sore="${m}" data-v="${v}" class="${d.sore[m] === v ? "on" : ""}" aria-label="${MUS[m].n} soreness ${v}">${v}</button>`).join("")}</div>`).join("")}</div></section>`;
     const firstC = (R.find((x) => x.e.t === "c") || {}).id;
     h += R.map((r) => {
@@ -1543,15 +1550,36 @@
       }
       return `<article class="ex"><header><span class="dot" style="background:${MUS[r.e.m].c}"></span><h3>${esc(nm(r.id))}</h3>${oneSw(r.id) ? '<span class="tag" style="border-color:var(--yel)">Today only</span>' : ""}${ISANCH.has(r.id) ? '<span class="tag"' + (oneSw(r.id) ? ' style="margin-left:0"' : "") + ">Anchor</span>" : ""}<button class="btn" style="margin-left:${ISANCH.has(r.id) || oneSw(r.id) ? "0" : "auto"};min-height:36px;padding:4px 10px" data-swap="${r.id}">Change</button></header><p class="tgt"><b>${r.sets} × ${r.r[0]}–${r.r[1]}</b> · RIR ${r.rir} · rest ${r.e.t === "c" ? "3 min" : "2 min"}${r.part ? " · partials on last set" : ""}</p><p class="tg">${esc(tgText(r.id))}</p><p class="cue">${esc(cueOf(r.id))}</p><p class="sug">${esc(suggest(r.id, r.rir))}</p>${wu}${rs}<label class="exn">My notes<input id="n-${r.id}" data-exnote="${esc(nm(r.id))}" maxlength="200" placeholder="Machine settings, grip, cues" value="${esc((S.exnotes || {})[nm(r.id)] || "")}"></label><label class="pain">Joint pain (0–10) <select id="p-${r.id}" data-pain="${r.id}">${[...Array(11).keys()].map((v) => `<option ${(d.pain[r.id] || 0) === v ? "selected" : ""}>${v}</option>`).join("")}</select></label></article>`;
     }).join("");
-    h += `<section class="card"><label class="field">Notes (optional)<textarea id="note" data-note="1" rows="2" style="min-height:60px">${esc(d.note)}</textarea></label><div class="row" style="margin-top:12px"><button class="btn pri" data-act="finish">Finish ${k}</button><button class="btn" data-act="clearDraft">Clear inputs</button></div><p class="mut small">Your inputs are kept if you leave the page. Logging only the sets you did is fine.</p></section>`;
+    h += `<section class="card"><label class="field">Notes (optional)<textarea id="note" data-note="1" rows="2" style="min-height:60px">${esc(d.note)}</textarea></label>${S.phase === "base" || S.phase === "ramp" ? `<label class="row" style="margin-top:10px;flex-wrap:nowrap;gap:10px"><input type="checkbox" id="skipcyc" ${S.skipCycle === S.cycleId ? "checked" : ""} style="width:20px;height:20px;flex:none"><span class="small">Exclude this cycle from test decisions (illness, travel, very poor sleep)</span></label>` : ""}<div class="row" style="margin-top:12px"><button class="btn pri" data-act="finish">Finish ${k}</button><button class="btn" data-act="clearDraft">Clear inputs</button></div><p class="mut small">Your inputs are kept if you leave the page. Logging only the sets you did is fine.</p></section>`;
     return h;
   };
 
-  V.plan = () => {
+  const INDIR={incdb:{triceps:0.5},mpress:{triceps:0.5},lpd:{biceps:0.5},npd:{biceps:0.5},sap:{biceps:0.5},d5row:{biceps:0.5},csrow:{biceps:0.5,rear:0.5},scrow:{biceps:0.5,rear:0.5},d6row:{biceps:0.5,rear:0.5}};
+const volFrac=(P,m)=>{let t=0;for(const arr of Object.values(P))for(const[id,s]of arr){if(!EX[id]||!s)continue;if(EX[id].m===m)t+=s;else if(INDIR[id]&&INDIR[id][m])t+=s*INDIR[id][m]}return +t.toFixed(1)};
+const fSl=h=>typeof fmtSleep==='function'?fmtSleep(h):(h>0?h.toFixed(1)+' h':'–');
+function sleepPts(){const b=[...BODY].filter(x=>x.sleep>0).sort((a,c)=>a.date<c.date?-1:1);return b.map(x=>{const t=pd(x.date).getTime();const win=b.filter(y=>{const d=(t-pd(y.date).getTime())/864e5;return d>=0&&d<7});return{t,v:+x.sleep,avg:win.reduce((a,y)=>a+ +y.sleep,0)/win.length,date:x.date}})}
+const MEAS_K=[['waist','Waist'],['chest','Chest'],['shoulders','Shoulders'],['arms','Arms'],['thighs','Thighs']];
+function latestMeas(){return[...BODY].filter(x=>x.meas&&Object.keys(x.meas).length).sort((a,b)=>a.date<b.date?1:-1)}
+function measHTML(){const rows=latestMeas(),first=rows.at(-1),last=rows[0];
+const sumLine=last?MEAS_K.filter(([k])=>last.meas[k]>0).map(([k,l])=>{const d=first&&first.date!==last.date&&first.meas[k]>0?+(last.meas[k]-first.meas[k]).toFixed(1):null;return l+' '+last.meas[k]+' cm'+(d!=null?' ('+(d>=0?'+':'')+d+')':'')}).join(' · '):'No measurements yet.';
+const hist=rows.length?`<div class="scroll" style="margin-top:10px"><table><thead><tr><th>Date</th>${MEAS_K.map(([,l])=>`<th class="r">${l}</th>`).join('')}</tr></thead><tbody>${rows.slice(0,20).map(r=>`<tr><td style="white-space:nowrap">${esc(r.date)}</td>${MEAS_K.map(([k])=>`<td class="r">${r.meas[k]>0?esc(r.meas[k]):'–'}</td>`).join('')}</tr>`).join('')}</tbody></table></div>`:'';
+return`<section class="card"><details><summary>Tape measurements (cm)</summary><p class="mut small" style="margin:8px 0">${esc(sumLine)}</p><div class="row" style="align-items:end"><label class="field">Date<input type="date" id="mdate" value="${today()}"></label>${MEAS_K.map(([k,l])=>`<label class="field">${l}<input id="m-${k}" inputmode="decimal" style="width:5.5em" placeholder="cm"></label>`).join('')}<button class="btn pri" data-act="addMeas">Save</button></div>${hist}</details></section>`}
+function cycLowConf(c){return c&&(c.span>10||(c.avgSleep!=null&&c.avgSleep<6.5))}
+function resultsHTML(){const hasAny=S.phase==='done'||PRI.some(m=>S.ceil[1][m]||S.ceil[2][m]);if(!hasAny)return'';
+const G=S.good||{1:{},2:{}};const rowsH=PRI.map(m=>{const c1=S.ceil[1][m],c2=S.ceil[2][m],clean=(G[2]&&G[2][m])||(G[1]&&G[1][m])||(S.clean||{})[m]||null;
+const pts=anchorPts(m);const pct=pts.length>=2?((pts.at(-1).v/pts[0].v-1)*100):null;
+const hitC=S.cycles.filter(c=>c.dec&&c.dec[m]&&String(c.dec[m].act||'').startsWith('limit found'));
+const low=hitC.some(cycLowConf);
+let conf='No limit yet';if(c1&&c2){const df=Math.abs(c1-c2);conf=df===0?'Confirmed':df<=RU().step[m]?'Close (B1/B2)':'Differs (B1/B2)'}else if(c1||c2)conf='Single block';
+if(low&&(c1||c2))conf+=' · low conf.';
+return`<tr><td><span class="dot" style="background:${MUS[m].c};display:inline-block;margin-right:6px;vertical-align:-2px"></span>${MUS[m].n}</td><td class="r"><b>${clean||'–'}</b></td><td class="r">${c1||'–'}</td><td class="r">${c2||'–'}</td><td class="r">${pct==null?'–':(pct>=0?'+':'')+pct.toFixed(1)+'%'}</td><td>${conf}</td></tr>`}).join('');
+const holdBtn=S.phase==='done'?`<div class="row" style="margin-top:10px"><button class="btn pri" data-act="holdClean">Set plan to Last clean</button></div><p class="mut small" style="margin:6px 0 0">Recommended weekly sets going forward are based on <b>Last clean</b> (highest volume with no warnings). Low confidence flags mean a limit cycle took over 10 days or averaged under 6.5 h sleep.</p>`:'<p class="mut small" style="margin:6px 0 0">Preview updates as Block 1 & 2 finish. Low confidence flags appear if a limit cycle took over 10 days or averaged under 6.5 h sleep.</p>';
+return`<section class="card"><h2>${S.phase==='done'?'Volume test results':'Results so far'}</h2><div class="scroll"><table><thead><tr><th>Muscle</th><th class="r">Last clean</th><th class="r">B1</th><th class="r">B2</th><th class="r">Strength</th><th>Confidence</th></tr></thead><tbody>${rowsH}</tbody></table></div>${holdBtn}</section>`}
+V.plan = () => {
     if (S.phase === "idle")
       return '<section class="card"><h2>Plan</h2><p>Start the program on the Today tab to see your weekly volume.</p></section>';
     const plan = buildPlan(S.extras);
-    let h = `<section class="card"><h2>Weekly sets per muscle</h2><p class="mut small">Per cycle (about a week). A limit is where problems showed up. Last clean is the highest volume with no warning signs, usually the better estimate of what you can handle. The black tick marks the block 1 limit.</p><div class="scroll"><table><thead><tr><th>Muscle</th><th class="r">Start</th><th class="r">Now</th><th class="r">Limit B1</th><th class="r">Limit B2</th><th class="r">Last clean</th><th>Status</th></tr></thead><tbody>`;
+    let h = resultsHTML() + `<section class="card"><h2>Weekly sets per muscle</h2><p class="mut small">Per cycle (about a week). A limit is where problems showed up. Last clean is the highest volume with no warning signs, usually the better estimate of what you can handle. The black tick marks the block 1 limit.</p><div class="scroll"><table><thead><tr><th>Muscle</th><th class="r">Start</th><th class="r">Now</th><th class="r">Frac.</th><th class="r">Limit B1</th><th class="r">Limit B2</th><th class="r">Last clean</th><th>Status</th></tr></thead><tbody>`;
     for (const m of [...PRI, ...FIXED]) {
       const now = volOf(plan.P, m),
         b = baseVol(m),
@@ -1569,7 +1597,7 @@
               : S.phase === "ramp" || S.phase === "base"
                 ? "ramping"
                 : "holding";
-      h += `<tr><td>${MUS[m].n}<div class="vbar"><i style="width:${Math.min(100, (now / 24) * 100)}%;background:${MUS[m].c}"></i>${c1 ? `<b style="left:${Math.min(100, (c1 / 24) * 100)}%"></b>` : ""}</div></td><td class="r">${b}</td><td class="r"><b>${now}</b></td><td class="r">${c1 || "–"}</td><td class="r">${c2 || "–"}</td><td class="r">${(S.good && ((S.good[2] || {})[m] || (S.good[1] || {})[m])) || (S.clean || {})[m] || "–"}</td><td>${st}</td></tr>`;
+      h += `<tr><td>${MUS[m].n}<div class="vbar"><i style="width:${Math.min(100, (now / 24) * 100)}%;background:${MUS[m].c}"></i>${c1 ? `<b style="left:${Math.min(100, (c1 / 24) * 100)}%"></b>` : ""}</div></td><td class="r">${b}</td><td class="r"><b>${now}</b></td><td class="r">${volFrac(plan.P, m)}</td><td class="r">${c1 || "–"}</td><td class="r">${c2 || "–"}</td><td class="r">${(S.good && ((S.good[2] || {})[m] || (S.good[1] || {})[m])) || (S.clean || {})[m] || "–"}</td><td>${st}</td></tr>`;
     }
     h += "</tbody></table></div></section>";
     h +=
@@ -1602,16 +1630,16 @@
   };
   function reportHTML(c) {
     const vols = PRI.map((m) => MUS[m].n + " " + c.vol[m]).join(" · ");
-    return `<details><summary>${esc(c.date)} · ${PH[c.phase] || esc(c.phase)}${c.phase === "base" || c.phase === "ramp" ? " · B" + c.block + " cycle " + c.n : ""}</summary><p class="small mut">${c.span ? esc(c.span + " days (" + c.from + " to " + c.date + "), " + c.rest + " rest days logged · ") : ""}${esc(vols)}</p>${
+    return `<details><summary>${esc(c.date)} · ${PH[c.phase] || esc(c.phase)}${c.excluded ? " · excluded" : ""}${c.phase === "base" || c.phase === "ramp" ? " · B" + c.block + " cycle " + c.n : ""}</summary><p class="small mut">${c.span ? esc(c.span + " days (" + c.from + " to " + c.date + "), " + c.rest + " rest days logged · ") + (c.avgSleep != null ? "sleep " + fSl(c.avgSleep) + " · " : "") : ""}${esc(vols)}</p>${
       Object.keys(c.dec || {}).length
         ? `<div class="scroll"><table><thead><tr><th>Muscle</th><th>Anchor</th><th>Perf.</th><th class="r">Sore</th><th class="r">Pain</th><th>Decision</th></tr></thead><tbody>${PRI.map(
             (m) => {
               const a = c.anchors[m],
                 d = c.dec[m] || {};
-              return `<tr><td>${MUS[m].n}</td><td>${a ? esc(fmt(a.w) + " kg × " + a.reps.join(", ")) : "–"}</td><td>${esc(d.perf || "")}</td><td class="r">${c.sore[m]}</td><td class="r">${c.pain[m]}</td><td>${esc(d.act || "")}</td></tr>`;
+              return `<tr><td>${MUS[m].n}</td><td>${a ? esc(fmt(a.w) + " kg × " + a.reps.join(", ")) : "–"}</td><td>${esc(d.perf || "")}</td><td class="r">${c.sore[m]}</td><td class="r">${c.pain[m]}</td><td>${esc(d.act || "")}${d.note ? `<div class="mut small">${esc(d.note)}</div>` : ""}</td></tr>`;
             },
           ).join("")}</tbody></table></div>`
-        : '<p class="small">No changes this cycle.</p>'
+        : c.excluded ? '<p class="small">Excluded from test decisions (bad week). No sets or limits changed.</p>' : '<p class="small">No changes this cycle.</p>'
     }</details>`;
   }
 
@@ -1681,7 +1709,7 @@
               )
               .join("")}</tbody></table></div>`
           : '<p class="mut">None yet.</p>'
-      }</section>` + photosHTML()
+      }</section>` + `<section class="card"><h2>Sleep</h2><p class="mut small">Dots: nightly sleep. Line: 7-day average (hours).</p><div class="fig" data-chart="sleep" style="height:170px"><svg role="img" aria-label="Sleep trend"></svg></div></section>` + measHTML() + photosHTML()
     );
   };
   const fD = (s) => {
@@ -1881,6 +1909,27 @@
       g += `<polyline fill="none" style="stroke:var(--blue)" stroke-width="2.5" stroke-linejoin="round" points="${pts.map((p) => X(p.t).toFixed(1) + "," + Y(p.avg).toFixed(1)).join(" ")}"/>`;
       svg.innerHTML = g;
     },
+    sleep(el) {
+      const { svg, W, H } = frame(el);
+      const pts = sleepPts();
+      if (pts.length < 2) {
+        svg.innerHTML = `<text x="12" y="24" class="cl">Log at least two nights of sleep to see the trend.</text>`;
+        return;
+      }
+      const L = 42, R = 14, T = 14, B = 26;
+      let x0 = pts[0].t, x1 = pts.at(-1).t;
+      if (x1 - x0 < 7 * 864e5) x1 = x0 + 7 * 864e5;
+      const X = (t) => L + ((t - x0) / (x1 - x0)) * (W - L - R);
+      let y0 = Math.min(...pts.map((p) => p.v)), y1 = Math.max(...pts.map((p) => p.v));
+      const padY = Math.max(0.5, (y1 - y0) * 0.2);
+      y0 = Math.max(0, y0 - padY); y1 += padY;
+      const Y = (v) => T + (1 - (v - y0) / (y1 - y0)) * (H - T - B);
+      let g = ygrid(y0, y1, Y, L, W, R, 1) + xticks(x0, x1, X, H - B + 17, W);
+      g += pts.map((p) => `<circle cx="${X(p.t).toFixed(1)}" cy="${Y(p.v).toFixed(1)}" r="3" style="fill:var(--mut)" fill-opacity=".55"/>`).join("");
+      g += `<polyline fill="none" style="stroke:var(--pur)" stroke-width="2.5" stroke-linejoin="round" points="${pts.map((p) => X(p.t).toFixed(1) + "," + Y(p.avg).toFixed(1)).join(" ")}"/>`;
+      svg.innerHTML = g;
+    },
+
   };
   let RO = null;
   function charts() {
@@ -1908,16 +1957,16 @@
         (SES.length ? [...SES].sort((a, b) => a.ts - b.ts)[0].date : today()),
     );
     const dow = (t.getDay() + 6) % 7;
-    const mon = new Date(t.getTime() - dow * 864e5);
+    const mon = addD(t, -dow);
     const out = [];
     for (let i = 0; i < 12; i++) {
-      const a = new Date(mon.getTime() - i * 7 * 864e5);
-      const z = new Date(a.getTime() + 6 * 864e5);
+      const a = addD(mon, -i * 7);
+      const z = addD(a, 6);
       if (z < start) break;
       let s = 0,
         r = 0;
       for (let d = 0; d < 7; d++) {
-        const dd = new Date(a.getTime() + d * 864e5);
+        const dd = addD(a, d);
         if (dd > t) break;
         const k = ymd(dd);
         s += SES.filter((x) => x.date === k).length;
@@ -2059,6 +2108,7 @@
       "</section>";
     const bw = bwRate();
     h += `<section class="card"><h2>Bodyweight</h2><p class="mut small">Dots: weigh-ins. Line: 7-day average.${bw != null ? " Trend: " + (bw >= 0 ? "+" : "") + bw.toFixed(2) + " kg a week (target +0.2–0.3)." : ""}</p><div class="fig" data-chart="body"><svg role="img" aria-label="Bodyweight trend"></svg></div></section>`;
+    const sp = sleepPts(); if (sp.length) { const sa = sp.slice(-14).reduce((x, y) => x + y.v, 0) / Math.min(14, sp.length); h += `<section class="card"><h2>Sleep</h2><p class="mut small">Dots: nights logged. Line: 7-day average. Recent avg: ${esc(fSl(sa))}.</p><div class="fig" data-chart="sleep" style="height:170px"><svg role="img" aria-label="Sleep trend"></svg></div></section>`; }
     const wk = weeksSince();
     if (wk.length)
       h += `<section class="card"><h2>Consistency</h2><p class="mut small">Sessions per week (plan: 4), newest first. Rest days counted from your day log.</p>${wk.map((w) => `<div class="wk"><span>${w.a.getDate()} ${MON.at(w.a.getMonth())}</span><div class="b"><i style="width:${Math.min(100, (w.s / 6) * 100)}%"></i></div><span>${w.s} session${w.s === 1 ? "" : "s"}${w.r ? " · " + w.r + " rest" : ""}${w.cur ? " (this week)" : ""}</span></div>`).join("")}</section>`;
@@ -2315,7 +2365,7 @@
       '<section class="card"><h2>Last 21 days</h2><p class="mut small">Tap a day to set it as a workout or rest day. Days with a logged session count as workouts automatically.</p><div class="days">';
     const t = pd(today());
     for (let i = 20; i >= 0; i--) {
-      const d = new Date(t.getTime() - i * 864e5);
+      const d = addD(t, -i);
       const k =
         d.getFullYear() + "-" + pad(d.getMonth() + 1) + "-" + pad(d.getDate());
       const x = dayType(k);
@@ -2353,7 +2403,7 @@
 <h3 style="margin-top:18px;font-size:20px">Restore</h3><p class="small mut">Pick a backup file or paste a backup. This replaces the training data on this device. A backup copied from the claude.ai version works too, but <b>photos stored on claude.ai do not transfer</b>: re-add the ones you want from your gallery.</p>
 <label class="btn filebtn">Choose backup file<input type="file" id="rfile" accept="application/json,.json,text/plain"></label>
 <label class="field" style="margin-top:12px">Or paste it here<textarea id="restore" placeholder="Paste a backup here"></textarea></label><div class="row" style="margin-top:8px"><button class="btn" data-act="restore">Restore pasted backup</button></div><p class="small" id="bakmsg" role="status"></p></section>
-<section class="card"><h2>Program controls</h2><div class="row"><button class="btn" data-act="startReturn">Start a return phase</button><button class="btn warn" data-act="reset">Reset everything</button></div><div class="row" style="margin-top:10px"><button class="btn" data-act="toggleD6">${S.allowD6 ? "Turn off Day 6" : "Allow Day 6 when Day 5 is full"}</button></div><p class="mut small">Day 6 is a second overflow session. It lets the test go higher before sessions fill up, at the cost of a 6th training day in late cycles.</p><p class="mut small" id="ctlmsg">Use a return phase after any break of a week or more, or after being ill.</p></section>`;
+<section class="card"><h2>Program controls</h2><div class="row"><button class="btn" data-act="startReturn">Start a return phase</button>${S.phase === "return" ? `<button class="btn pri" data-act="skipReturn">Skip return phase</button>` : ""}<button class="btn warn" data-act="reset">Reset everything</button></div><div class="row" style="margin-top:10px"><button class="btn" data-act="toggleD6">${S.allowD6 ? "Turn off Day 6" : "Allow Day 6 when Day 5 is full"}</button></div><p class="mut small">Day 6 is a second overflow session. It lets the test go higher before sessions fill up, at the cost of a 6th training day in late cycles.</p><p class="mut small" id="ctlmsg">Use a return phase after any break of a week or more, or after being ill.</p></section>`;
 
   function summary() {
     const L = [];
@@ -2371,7 +2421,7 @@
     );
     L.push(
       "",
-      "Muscle | start | now | limit B1 | limit B2 | last clean B1 | last clean B2 | status",
+      "Muscle | start | now | frac | limit B1 | limit B2 | last clean B1 | last clean B2 | status",
     );
     const G = S.good || { 1: {}, 2: {} };
     for (const m of [...PRI, ...FIXED])
@@ -2380,9 +2430,7 @@
           " | " +
           baseVol(m) +
           " | " +
-          volOf(plan.P, m) +
-          " | " +
-          (S.ceil[1][m] || "–") +
+          volOf(plan.P, m) + " | " + volFrac(plan.P, m) + " | " + (S.ceil[1][m] || "–") +
           " | " +
           (S.ceil[2][m] || "–") +
           " | " +
@@ -2400,7 +2448,7 @@
       );
     L.push("", "CYCLES");
     for (const c of S.cycles) {
-      L.push(c.date + " · " + c.phase + " · B" + c.block + " C" + c.n);
+      L.push(c.date + " · " + c.phase + " · B" + c.block + " C" + c.n + (c.excluded ? " · EXCLUDED (bad week)" : "") + (c.avgSleep != null ? " · sleep " + fSl(c.avgSleep) : ""));
       for (const m of PRI) {
         const a = c.anchors[m],
           d = (c.dec || {})[m];
@@ -2427,7 +2475,7 @@
           ? a.w.map((x) => (x != null ? x.toFixed(1) : "–")).join(" / ")
           : "none"),
     );
-    const sl = BODY.filter((x) => x.sleep > 0).slice(-14);
+    const sl = BODY.filter((x) => x.sleep > 0).sort((a, b) => (a.date < b.date ? -1 : 1)).slice(-14);
     if (sl.length)
       L.push(
         "Sleep avg (last entries): " +
@@ -2435,6 +2483,7 @@
           " h",
       );
     L.push("Sessions logged: " + SES.length);
+    { const mr = latestMeas(); if (mr.length) L.push("Latest tape measurements (" + mr[0].date + "): " + MEAS_K.filter(([k]) => mr[0].meas[k] > 0).map(([k, l]) => l + " " + mr[0].meas[k] + " cm").join(", ")); }
     if (PHOTOS.length) {
       const pd2 = [...new Set(PHOTOS.map((x) => x.date))].sort();
       L.push(
@@ -2457,7 +2506,7 @@
       if (ds.length) {
         const all = [];
         for (let i = 0; i <= days(ds[0], today()); i++) {
-          const d = new Date(pd(ds[0]).getTime() + i * 864e5);
+          const d = addD(pd(ds[0]), i);
           all.push(
             d.getFullYear() +
               "-" +
@@ -2665,6 +2714,7 @@
   });
   app.addEventListener("change", (ev) => {
     const t = ev.target;
+    if (t.id === "skipcyc") { if (t.checked) S.skipCycle = S.cycleId; else delete S.skipCycle; saveState(); return; }
     if (t.id === "pfile" && t.files && t.files.length) {
       uploadPhotos([...t.files]);
       return;
@@ -2724,7 +2774,7 @@
       if (a[i].ok)
         startTimer(
           EX[id].t === "c" ? 180 : 120,
-          EX[id].n + " · set " + (i + 1) + " done",
+          nm(id) + " · set " + (i + 1) + " done",
         );
       return;
     }
@@ -3105,6 +3155,50 @@
       location.hash = "#today";
       render();
     },
+    skipReturn(t) {
+      if (S.phase !== "return") return;
+      if (t.dataset.sure !== "1") {
+        const orig = t.dataset.orig || t.textContent;
+        t.dataset.orig = orig;
+        t.dataset.sure = "1";
+        t.textContent = "Tap again to start calibration";
+        setTimeout(() => {
+          t.dataset.sure = "";
+          t.textContent = orig;
+        }, 4000);
+        return;
+      }
+      if (!S.startedAt) S.startedAt = today();
+      S.phase = "base";
+      S.returnLeft = 0;
+      S.prevAnch = {};
+      S.warn = {};
+      S.flat = {};
+      if (S.cycleDone.length) {
+        S.cycleDone = [];
+        S.cycleId++;
+        DR.sel = null;
+        saveDraft();
+      }
+      saveState();
+      location.hash = "#today";
+      render();
+      toast("Calibration cycle started");
+    },
+    holdClean() {
+      const G = S.good || { 1: {}, 2: {} };
+      for (const m of PRI) {
+        const clean = (G[2] && G[2][m]) || (G[1] && G[1][m]) || (S.clean || {})[m] || baseVol(m);
+        S.extras[m] = Math.max(0, clean - baseVol(m));
+      }
+      S.phase = "done";
+      S.warn = {};
+      S.flat = {};
+      delete S.skipCycle;
+      saveState();
+      render();
+      toast("Plan set to Last clean volumes");
+    },
     dismiss() {
       S.dismissAt = today();
       saveState();
@@ -3206,11 +3300,29 @@
       const kg = n0($("#bkg").value),
         sl = n0($("#bsl").value);
       if (!kg && !sl) return;
-      const b = { id: "b" + date, date, kg, sleep: sl };
+      const old = BODY.find((x) => x.id === "b" + date) || {};
+      const b = Object.assign({}, old, { id: "b" + date, date, kg: kg > 0 ? kg : old.kg || 0, sleep: sl > 0 ? sl : old.sleep || 0 });
       BODY = BODY.filter((x) => x.id !== b.id);
       BODY.push(b);
       saveBody(b);
       render();
+    },
+    addMeas() {
+      const date = ($("#mdate") && $("#mdate").value) || today();
+      const meas = {};
+      for (const [k] of MEAS_K) {
+        const el = document.getElementById("m-" + k);
+        const v = n0(el && el.value);
+        if (v > 0) meas[k] = +v.toFixed(1);
+      }
+      if (!Object.keys(meas).length) return;
+      const old = BODY.find((x) => x.id === "b" + date) || {};
+      const b = Object.assign({}, old, { id: "b" + date, date, kg: old.kg || 0, sleep: old.sleep || 0, meas: Object.assign({}, old.meas || {}, meas) });
+      BODY = BODY.filter((x) => x.id !== b.id);
+      BODY.push(b);
+      saveBody(b);
+      render();
+      toast("Measurements saved");
     },
     copySum() {
       copy(summary(), $("#out"));
@@ -3479,6 +3591,9 @@
     buildPlan,
     rows,
     volOf,
+    volFrac,
+    latestMeas,
+    MEAS_K,
     baseVol,
     est,
     cycleOrder,
