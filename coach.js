@@ -198,7 +198,7 @@
           ": " +
           c.vol[m] +
           " sets; anchor " +
-          (a ? L.fmt(a.w) + " kg x " + a.reps.join(",") : "no data") +
+          (a ? (a.ws && a.ws.some((x) => x !== a.w) ? a.reps.map((r, i) => L.fmt(a.ws[i] || a.w) + "x" + r).join(", ") : L.fmt(a.w) + " kg x " + a.reps.join(",")) : "no data") +
           "; sore " +
           c.sore[m] +
           "/2; pain " +

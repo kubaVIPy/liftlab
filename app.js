@@ -1203,65 +1203,67 @@
     }
     return o;
   }
-  function lastLog(id) {
+  function lastLog(id, skipReturn) {
     const l = [...SES].sort((a, b) => b.ts - a.ts);
     const name = nm(id);
+    let fallback = null;
     for (const s of l) {
       const e = s.ex.find((x) => x.id === id && (x.n || EX[id].n) === name);
-      if (e && e.sets.some((x) => x.w > 0 && x.r > 0)) return e;
+      if (e && e.sets.some((x) => x.w > 0 && x.r > 0)) {
+        if (!fallback) fallback = e;
+        if (!skipReturn || s.phase !== "return") return e;
+      }
     }
-    return null;
+    return fallback;
   }
   function suggest(id, rir) {
-    const e = EX[id],
-      tr = exTgt(id).r;
-    const last = lastLog(id);
+    const e = EX[id], tr = exTgt(id).r;
+    const last = lastLog(id, S.phase === "return");
     if (!last)
-      return (
-        "No history yet: pick a weight you can do for " +
-        tr[0] +
-        "–" +
-        tr[1] +
-        " reps at RIR " +
-        rir +
-        "."
-      );
+      return "No history yet: pick a weight you can do for " + tr[0] + "–" + tr[1] + " reps at RIR " + rir + ".";
     const sets = last.sets.filter((x) => x.w > 0 && x.r > 0);
-    const w = Math.max(...sets.map((x) => x.w));
-    const reps = sets.map((x) => x.r).join(", ");
-    if (S.phase === "return")
-      return (
-        "About " +
-        fmt(rnd(w * 0.9, e.inc)) +
-        " kg (90% of your last " +
-        fmt(w) +
-        " kg). Stop early."
-      );
-    if (S.phase === "deload") return fmt(w) + " kg, stopping at RIR 3–4.";
-    if (sets.every((x) => x.r >= tr[1]))
-      return (
-        "Go up to " +
-        fmt(rnd(w + Math.max(e.inc, w * 0.025), e.inc)) +
-        " kg. You hit the top of the range last time (" +
-        reps +
-        ")."
-      );
-    return fmt(w) + " kg. Beat last time: " + reps + " reps.";
+    if (!sets.length)
+      return "No history yet: pick a weight you can do for " + tr[0] + "–" + tr[1] + " reps at RIR " + rir + ".";
+    const sameW = sets.every((x) => x.w === sets[0].w);
+    const upW = (w) => rnd(w + Math.max(e.inc, w * 0.025), e.inc);
+    if (S.phase === "return") {
+      if (sameW) {
+        const w = sets[0].w;
+        return "About " + fmt(rnd(w * 0.9, e.inc)) + " kg (90% of last " + fmt(w) + " kg). Stop early.";
+      }
+      return "About " + sets.map((s, i) => "S" + (i + 1) + ": " + fmt(rnd(s.w * 0.9, e.inc)) + " kg").join(" · ") + " (90% of last). Stop early.";
+    }
+    if (S.phase === "deload") {
+      if (sameW) return fmt(sets[0].w) + " kg, stopping at RIR 3–4.";
+      return sets.map((s, i) => "S" + (i + 1) + ": " + fmt(s.w) + " kg").join(" · ") + ", stopping at RIR 3–4.";
+    }
+    const allTop = sets.every((x) => x.r >= tr[1]);
+    const anyTop = sets.some((x) => x.r >= tr[1]);
+    if (sameW && allTop) {
+      return "Go up to " + fmt(upW(sets[0].w)) + " kg. You hit the top of the range last time (" + sets.map((x) => x.r).join(", ") + ").";
+    }
+    if (sameW && !anyTop) {
+      return fmt(sets[0].w) + " kg. Beat last time: " + sets.map((x) => x.r).join(", ") + " reps (max " + tr[1] + ").";
+    }
+    return sets.map((s, i) => {
+      if (s.r >= tr[1]) return "S" + (i + 1) + ": up to " + fmt(upW(s.w)) + " kg (hit " + s.r + ")";
+      if (s.r === tr[1] - 1) return "S" + (i + 1) + ": " + fmt(s.w) + " kg, aim " + tr[1];
+      return "S" + (i + 1) + ": " + fmt(s.w) + " kg, beat " + s.r + " (max " + tr[1] + ")";
+    }).join(" · ");
   }
   function sugW(id) {
-    const e = EX[id],
-      tr = exTgt(id).r;
-    const last = lastLog(id);
+    const e = EX[id], tr = exTgt(id).r;
+    const last = lastLog(id, S.phase === "return");
     if (!last) return null;
     const sets = last.sets.filter((x) => x.w > 0 && x.r > 0);
     if (!sets.length) return null;
-    const w = Math.max(...sets.map((x) => x.w));
+    const w = sets[0].w;
     if (S.phase === "return") return rnd(w * 0.9, e.inc);
     if (S.phase === "deload") return w;
-    if (sets.every((x) => x.r >= tr[1]))
-      return rnd(w + Math.max(e.inc, w * 0.025), e.inc);
+    if (sets[0].r >= tr[1]) return rnd(w + Math.max(e.inc, w * 0.025), e.inc);
     return w;
   }
+
   function warmText(id, first, w) {
     if (!w || w <= 0)
       return "Warm-up: type your first set weight and the ramp-up sets appear here.";
@@ -1293,15 +1295,19 @@
   }
   function cmp(p, c) {
     if (!p || !c || !p.reps.length || !c.reps.length) return "n/a";
-    if (p.w === c.w) {
-      const n = Math.min(2, p.reps.length, c.reps.length);
+    const wOf = (x, i) => (x.ws && x.ws[i] > 0 ? x.ws[i] : x.w);
+    const n = Math.min(2, p.reps.length, c.reps.length);
+    const flatW = (x) => { const w0 = wOf(x, 0); for (let i = 1; i < n; i++) if (wOf(x, i) !== w0) return false; return true; };
+    if (flatW(p) && flatW(c) && wOf(p, 0) === wOf(c, 0)) {
       const sm = (a) => a.slice(0, n).reduce((x, y) => x + y, 0);
       const d = sm(c.reps) - sm(p.reps);
       return d >= 1 ? "up" : d <= -(n + 1) ? "down" : "same";
     }
     const e = (x) => {
-      const r = x.reps.slice(0, 2);
-      return x.w * (1 + r.reduce((a, b) => a + b, 0) / r.length / 30);
+      const m = Math.min(2, x.reps.length);
+      let sum = 0;
+      for (let i = 0; i < m; i++) sum += wOf(x, i) * (1 + x.reps[i] / 30);
+      return sum / m;
     };
     const q = e(c) / e(p);
     return q > 1.01 ? "up" : q < 0.96 ? "down" : "same";
@@ -1322,7 +1328,7 @@
       if (s) {
         const sets = s.ex.find(an).sets.filter((x) => x.w > 0 && x.r > 0);
         if (sets.length)
-          anchors[m] = { w: sets[0].w, reps: sets.map((x) => x.r) };
+          anchors[m] = { w: sets[0].w, reps: sets.map((x) => x.r), ws: sets.map((x) => x.w) };
       }
       sore[m] = Math.max(0, ...cs.map((x) => (x.sore || {})[m] || 0));
       pain[m] = Math.max(
@@ -1410,7 +1416,7 @@
         let note = '';
         if (S.prevAnch[m] && anchors[m] && S.prevAnch[m].w !== anchors[m].w && Math.abs(anchors[m].w - S.prevAnch[m].w) / S.prevAnch[m].w > 0.08 && perf === 'down') note = 'big weight jump (>8%) — check if reps just needed time to settle';
         if (sig.length === 1 && sig[0] === 'performance down') {
-          const othUp = cs.some((sx) => sx.ex.some((ex) => { if (!EX[ex.id] || EX[ex.id].m !== m || ex.id === ANCH[m]) return false; const nm0 = ex.n || EX[ex.id].n; const curS = ex.sets.filter((z) => z.w > 0 && z.r > 0); if (!curS.length) return false; const pSes = [...SES].filter((ps) => ps.cyc !== S.cycleId && ps.ts < sx.ts).sort((x, y) => y.ts - x.ts).find((ps) => ps.ex.some((pe) => pe.id === ex.id && (pe.n || EX[pe.id].n) === nm0)); if (!pSes) return false; const prevS = pSes.ex.find((pe) => pe.id === ex.id && (pe.n || EX[pe.id].n) === nm0).sets.filter((z) => z.w > 0 && z.r > 0); if (!prevS.length) return false; return cmp({ w: prevS[0].w, reps: prevS.map((z) => z.r) }, { w: curS[0].w, reps: curS.map((z) => z.r) }) === 'up'; }));
+          const othUp = cs.some((sx) => sx.ex.some((ex) => { if (!EX[ex.id] || EX[ex.id].m !== m || ex.id === ANCH[m]) return false; const nm0 = ex.n || EX[ex.id].n; const curS = ex.sets.filter((z) => z.w > 0 && z.r > 0); if (!curS.length) return false; const pSes = [...SES].filter((ps) => ps.cyc !== S.cycleId && ps.ts < sx.ts).sort((x, y) => y.ts - x.ts).find((ps) => ps.ex.some((pe) => pe.id === ex.id && (pe.n || EX[pe.id].n) === nm0)); if (!pSes) return false; const prevS = pSes.ex.find((pe) => pe.id === ex.id && (pe.n || EX[pe.id].n) === nm0).sets.filter((z) => z.w > 0 && z.r > 0); if (!prevS.length) return false; return cmp({ w: prevS[0].w, reps: prevS.map((z) => z.r), ws: prevS.map((z) => z.w) }, { w: curS[0].w, reps: curS.map((z) => z.r), ws: curS.map((z) => z.w) }) === 'up'; }));
           if (othUp) note = (note ? note + '; ' : '') + 'secondary lift went up — check if anchor had an off day';
         }
         rec.dec[m] = note ? { perf, sig, act, note } : { perf, sig, act };
@@ -1544,9 +1550,12 @@
         r.e.t === "c"
           ? `<p class="wu" id="wu-${r.id}" data-first="${r.id === firstC ? 1 : 0}">${esc(warmText(r.id, r.id === firstC, n0((st[0] || {}).w) || sugW(r.id)))}</p>`
           : "";
+      const lastSets = ((lastLog(r.id, S.phase === "return") || {}).sets || []).filter((x) => x.w > 0 && x.r > 0);
       for (let i = 0; i < r.sets; i++) {
         const s = st[i] || {};
-        rs += `<div class="set ${s.ok ? "ok" : ""}"><span class="n">${i + 1}</span><input id="w-${r.id}-${i}" data-ex="${r.id}" data-i="${i}" data-f="w" inputmode="decimal" placeholder="kg" value="${esc(s.w ?? "")}"><input id="r-${r.id}-${i}" data-ex="${r.id}" data-i="${i}" data-f="r" inputmode="numeric" placeholder="reps" value="${esc(s.r ?? "")}"><input id="q-${r.id}-${i}" data-ex="${r.id}" data-i="${i}" data-f="q" inputmode="numeric" placeholder="RIR ${r.rir.split("–")[0]}" value="${esc(s.q ?? "")}"><button data-done="${r.id}" data-i="${i}">${s.ok ? "Done" : "Rest"}</button></div>`;
+        const ls = lastSets[i];
+        if (ls) rs += `<div class="setlast">Last: ${fmt(ls.w)} kg × ${ls.r}${ls.q !== "" && ls.q != null ? " @" + esc(ls.q) + " RIR" : ""}</div>`;
+        rs += `<div class="set ${s.ok ? "ok" : ""}"><span class="n">${i + 1}</span><input id="w-${r.id}-${i}" data-ex="${r.id}" data-i="${i}" data-f="w" data-auto="${s.auto ? "1" : ""}" inputmode="decimal" placeholder="kg" value="${esc(s.w ?? "")}"><input id="r-${r.id}-${i}" data-ex="${r.id}" data-i="${i}" data-f="r" inputmode="numeric" placeholder="reps" value="${esc(s.r ?? "")}"><input id="q-${r.id}-${i}" data-ex="${r.id}" data-i="${i}" data-f="q" inputmode="numeric" placeholder="RIR ${r.rir.split("–")[0]}" value="${esc(s.q ?? "")}"><button data-done="${r.id}" data-i="${i}">${s.ok ? "Done" : "Rest"}</button></div>`;
       }
       return `<article class="ex"><header><span class="dot" style="background:${MUS[r.e.m].c}"></span><h3>${esc(nm(r.id))}</h3>${oneSw(r.id) ? '<span class="tag" style="border-color:var(--yel)">Today only</span>' : ""}${ISANCH.has(r.id) ? '<span class="tag"' + (oneSw(r.id) ? ' style="margin-left:0"' : "") + ">Anchor</span>" : ""}<button class="btn" style="margin-left:${ISANCH.has(r.id) || oneSw(r.id) ? "0" : "auto"};min-height:36px;padding:4px 10px" data-swap="${r.id}">Change</button></header><p class="tgt"><b>${r.sets} × ${r.r[0]}–${r.r[1]}</b> · RIR ${r.rir} · rest ${r.e.t === "c" ? "3 min" : "2 min"}${r.part ? " · partials on last set" : ""}</p><p class="tg">${esc(tgText(r.id))}</p><p class="cue">${esc(cueOf(r.id))}</p><p class="sug">${esc(suggest(r.id, r.rir))}</p>${wu}${rs}<label class="exn">My notes<input id="n-${r.id}" data-exnote="${esc(nm(r.id))}" maxlength="200" placeholder="Machine settings, grip, cues" value="${esc((S.exnotes || {})[nm(r.id)] || "")}"></label><label class="pain">Joint pain (0–10) <select id="p-${r.id}" data-pain="${r.id}">${[...Array(11).keys()].map((v) => `<option ${(d.pain[r.id] || 0) === v ? "selected" : ""}>${v}</option>`).join("")}</select></label></article>`;
     }).join("");
@@ -1636,7 +1645,7 @@ V.plan = () => {
             (m) => {
               const a = c.anchors[m],
                 d = c.dec[m] || {};
-              return `<tr><td>${MUS[m].n}</td><td>${a ? esc(fmt(a.w) + " kg × " + a.reps.join(", ")) : "–"}</td><td>${esc(d.perf || "")}</td><td class="r">${c.sore[m]}</td><td class="r">${c.pain[m]}</td><td>${esc(d.act || "")}${d.note ? `<div class="mut small">${esc(d.note)}</div>` : ""}</td></tr>`;
+              return `<tr><td>${MUS[m].n}</td><td>${a ? esc(a.ws && a.ws.some((x) => x !== a.w) ? a.reps.map((r, i) => fmt(a.ws[i] || a.w) + "×" + r).join(", ") : fmt(a.w) + " kg × " + a.reps.join(", ")) : "–"}</td><td>${esc(d.perf || "")}</td><td class="r">${c.sore[m]}</td><td class="r">${c.pain[m]}</td><td>${esc(d.act || "")}${d.note ? `<div class="mut small">${esc(d.note)}</div>` : ""}</td></tr>`;
             },
           ).join("")}</tbody></table></div>`
         : c.excluded ? '<p class="small">Excluded from test decisions (bad week). No sets or limits changed.</p>' : '<p class="small">No changes this cycle.</p>'
@@ -2693,13 +2702,24 @@ V.plan = () => {
           );
       }
       if (f === "w") {
+        delete a[i].auto;
+        delete t.dataset.auto;
         for (let j = i + 1; j < 30; j++) {
           const el = document.getElementById("w-" + id + "-" + j);
           if (!el) break;
-          if (!el.value) {
+          if (!el.value || el.dataset.auto === "1") {
             el.value = t.value;
             a[j] = a[j] || {};
             a[j].w = t.value;
+            if (t.value) {
+              a[j].auto = 1;
+              el.dataset.auto = "1";
+            } else {
+              delete a[j].auto;
+              delete el.dataset.auto;
+            }
+          } else {
+            break;
           }
         }
       }
